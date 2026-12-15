@@ -734,14 +734,13 @@ def movie_to_text(movie):
 
 
 async def generate_embeddings():
-    res = mov.search_movies(limitResults=False)
+    movies = mov.list_all_movies()
 
-    total = len(res["data"]["movies"])
+    total = len(movies)
 
     print(f"Found {total} movies")
 
     processed = 0
-    movies = res["data"]["movies"]
     for movie in movies:
 
         movie_id = movie["id"]

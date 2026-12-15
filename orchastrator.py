@@ -55,6 +55,30 @@ def search_movies_with_vectors(search_text):
     return res
 
 
+def _first_movie_id(res):
+    if not _is_movie_search_response(res):
+        return None
+    movies = res["data"]["movies"]
+    return movies[0].get("id") if movies else None
+
+
+def resolve_movie_id(name):
+    """Find a movie id from a name or description: text search first, then the
+    combined text + vector search. Returns None when nothing matches."""
+    try:
+        movie_id = _first_movie_id(mov.search_movies(name))
+    except Exception as e:
+        print(f"Text search failed for '{name}': {e}")
+        movie_id = None
+    if movie_id:
+        return movie_id
+    try:
+        return _first_movie_id(search_movies_with_vectors(name))
+    except Exception as e:
+        print(f"Vector search failed for '{name}': {e}")
+        return None
+
+
 def should_reset(old_intent, new_intent):
     INVALID = {"unknown", "small_talk", "unsupported_feature"}
 
@@ -103,7 +127,8 @@ class State:
             "movieId": self.movieId,
             "intent": self.intent,
             "showId": self.showId,
-            "bookingId": self.bookingId,
+            # The backend stores this under the "booking_id" JSON key.
+            "booking_id": self.bookingId,
         }
 
     @staticmethod
@@ -118,7 +143,7 @@ class State:
         s.movieId = data.get("movieId")
         s.intent = data.get("intent")
         s.showId = data.get("showId")
-        s.bookingId = data.get("bookingId")
+        s.bookingId = data.get("booking_id") or data.get("bookingId")
         return s
 
 
@@ -147,7 +172,11 @@ def orchastrator(user_token, llmIntent, userInput, device_id) -> OrchastratorRes
     print("state", state.__dict__)
 
     # ---- update state ----
-    if movie:
+    if intentFromLLM == "search_all_movies":
+        # A new search uses only this query's text; a query with no movie text
+        # lists all movies instead of re-running the previous search.
+        state.SetMovie(movie)
+    elif movie:
         state.SetMovie(movie)
     if noOfSeats:
         state.SetNoOfSeats(noOfSeats)
@@ -183,8 +212,14 @@ def orchastrator(user_token, llmIntent, userInput, device_id) -> OrchastratorRes
                     {"missing_field": "movie"}, "need_more_info"
                 )
 
-            res = mov.search_movies(state.movie)
-            state.SetMovieId(res["data"]["movies"][0]["id"])
+            found = resolve_movie_id(state.movie)
+            if not found:
+                update_state(user_token, state, device_id)
+                return OrchastratorResponse(
+                    {"missing_field": "movie", "not_found": state.movie},
+                    "need_more_info",
+                )
+            state.SetMovieId(found)
 
         res1 = mov.get_movie_details(state.movieId)
         res2 = mov.get_movie_shows(state.movieId)
@@ -222,8 +257,14 @@ def orchastrator(user_token, llmIntent, userInput, device_id) -> OrchastratorRes
                         return OrchastratorResponse(
                             {"missing_field": "movie"}, "need_more_info"
                         )
-                    res = mov.search_movies(state.movie)
-                    state.SetMovieId(res["data"]["movies"][0]["id"])
+                    found = resolve_movie_id(state.movie)
+                    if not found:
+                        update_state(user_token, state, device_id)
+                        return OrchastratorResponse(
+                            {"missing_field": "movie", "not_found": state.movie},
+                            "need_more_info",
+                        )
+                    state.SetMovieId(found)
                 res1 = mov.get_movie_details(state.movieId)
                 res2 = mov.get_movie_shows(state.movieId)
                 update_state(user_token, state, device_id)
@@ -256,12 +297,16 @@ def orchastrator(user_token, llmIntent, userInput, device_id) -> OrchastratorRes
                 res or {"data": None, "error": "booking failed"}, intent
             )
 
+        # Clear the flow state and keep only the new booking id. Writing the old
+        # state back here would undo the clear.
         mov.clear_state(user_token, device_id)
-        state.bookingId = booking["booking_id"]
-        update_state(user_token, state, device_id)
+        cleared = State()
+        cleared.SetBookingId(booking["booking_id"])
+        update_state(user_token, cleared, device_id)
         return OrchastratorResponse(res, intent)
 
     if intent == "get_booking":
+        bookingId = bookingId or state.bookingId
         if not bookingId:
             return OrchastratorResponse(
                 {"missing_field": "bookingId"}, "need_more_info"
