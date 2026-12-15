@@ -34,6 +34,22 @@ class MovieClient:
         response = self.session.get(url, params=query_params, timeout=15)
         return self._request(response)
 
+    def list_all_movies(self, page_size=99):
+        """Every movie, following the backend's lastId/nextCursor paging."""
+        url = f"{self.base_url}/movie"
+        movies, last_id = [], None
+        while True:
+            params = {"pageSize": page_size}
+            if last_id:
+                params["lastId"] = last_id
+            res = self._request(self.session.get(url, params=params, timeout=15))
+            data = (res or {}).get("data") or {}
+            page = data.get("movies") or []
+            movies.extend(page)
+            last_id = data.get("nextCursor")
+            if not page or not last_id or len(page) < page_size:
+                return movies
+
     def search_movies_with_embedding(
         self, searchText=None, embedding=None, limitResults=True
     ):

@@ -2,3 +2,4 @@
 *.pyc
 /__pycache__
 /api_client/__pycache__scripts/.add_missing_shows_journal.json
+.pytest_cache/
