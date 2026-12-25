@@ -1,6 +1,7 @@
 import requests
 from dotenv import load_dotenv
 import os
+from urllib.parse import quote
 from typing import List
 
 load_dotenv()
@@ -25,17 +26,41 @@ class MovieClient:
             raise Exception(f"HTTP {response.status_code}: {data}")
         return data
 
-    def search_movies(self, searchText=None, limitResults=True):
+    def search_movies(self, searchText=None, limitResults=True, lastId=None):
+        """Text search only, or every movie without a search text."""
+        if searchText:
+            # GET /movie would embed the text itself, which is slow or fails when the
+            # embedding provider is down. This endpoint searches by text alone.
+            return self.search_movies_with_embedding(
+                searchText, limitResults=limitResults, lastId=lastId
+            )
         url = f"{self.base_url}/movie"
-        print(f"Searching for movies: {searchText}")
-        query_params = {"searchText": searchText} if searchText else {}
-        query_params["pageSize"] = 99 if not limitResults else None
+        print("Listing movies")
+        query_params = {"pageSize": 99 if not limitResults else None}
+        if lastId:
+            query_params["lastId"] = lastId
 
         response = self.session.get(url, params=query_params, timeout=15)
         return self._request(response)
 
+    def list_all_movies(self, page_size=99):
+        """Every movie, following the backend's lastId/nextCursor paging."""
+        url = f"{self.base_url}/movie"
+        movies, last_id = [], None
+        while True:
+            params = {"pageSize": page_size}
+            if last_id:
+                params["lastId"] = last_id
+            res = self._request(self.session.get(url, params=params, timeout=15))
+            data = (res or {}).get("data") or {}
+            page = data.get("movies") or []
+            movies.extend(page)
+            last_id = data.get("nextCursor")
+            if not page or not last_id or len(page) < page_size:
+                return movies
+
     def search_movies_with_embedding(
-        self, searchText=None, embedding=None, limitResults=True
+        self, searchText=None, embedding=None, limitResults=True, lastId=None
     ):
         """Text search + vector search. Text results come first, then vector results.
         Response shape is the same as search_movies."""
@@ -47,6 +72,8 @@ class MovieClient:
         }
         if not limitResults:
             body["pageSize"] = 99
+        if lastId:
+            body["lastId"] = lastId
 
         response = self.session.post(url, json=body, timeout=15)
         return self._request(response)
@@ -97,6 +124,14 @@ class MovieClient:
         print(f"Getting booking for booking id: {bookingId}")
         response = self.session.get(url, timeout=15)
         return self._request(response)
+
+    def cancel_booking(self, bookingId: str):
+        """Release an unpaid booking. Returns the status code with the response, since
+        "not found" and "try again" need different answers."""
+        url = f"{self.base_url}/movie/book/{quote(bookingId, safe='')}/cancel"
+        print(f"Cancelling booking for booking id: {bookingId}")
+        response = self.session.post(url, timeout=30)
+        return response.status_code, self._request(response)
 
     def clear_state(self, user_token, device_id):
         url = f"{self.base_url}/state/clear"

@@ -2,7 +2,7 @@ import datetime
 
 import requests
 import json
-from tools.date_normalization import normalize_datetime
+from tools.show_dates import now_ist
 from api_client import movie_client, embedding_client
 from orchastrator import orchastrator
 from orchastrator import OrchastratorResponse
@@ -16,28 +16,16 @@ LLM_MODEL = os.getenv("LLM_MODEL")
 mov = movie_client.MovieClient()
 
 
-def call_llm(query: str):
-    """Send natural language query to LLM and get structured intent."""
-    try:
-        response = requests.post(
-            url="https://openrouter.ai/api/v1/chat/completions",
-            headers={
-                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
-                "Content-Type": "application/json",
-            },
-            data=json.dumps(
-                {
-                    "model": LLM_MODEL,
-                    "messages": [
-                        {
-                            "role": "system",
-                            "content": """
+INTENT_PROMPT = """
                         You are an AI intent extraction assistant for a movie booking system.
 
                         Your job is to:
                         1. Understand the user query
                         2. Identify the user intent
                         3. Extract relevant fields
+
+                        The current date and time in India is {{NOW}}. Use it to turn
+                        words like "today", "tomorrow" or "Saturday" into a date.
 
                         ---
 
@@ -165,7 +153,7 @@ def call_llm(query: str):
                         {
                         "intent": "movie_show_timetable",
                         "movie": null,
-                        "time": "2026-03-26",
+                        "time": "{{TODAY}}",
                         "noOfSeats": null,
                         "seatNumbers": null
                         }
@@ -184,12 +172,24 @@ def call_llm(query: str):
 
                         ---
 
+                        User: "Show shows tomorrow"
+                        Output:
+                        {
+                        "intent": "movie_show_timetable",
+                        "movie": null,
+                        "time": "{{TOMORROW}}",
+                        "noOfSeats": null,
+                        "seatNumbers": null
+                        }
+
+                        ---
+
                         User: "Show shows for Dune today"
                         Output:
                         {
                         "intent": "movie_show_timetable",
                         "movie": "Dune",
-                        "time": "2026-03-26",
+                        "time": "{{TODAY}}",
                         "noOfSeats": null,
                         "seatNumbers": null
                         }
@@ -277,9 +277,35 @@ def call_llm(query: str):
                         "noOfSeats": null,
                         "seatNumbers": null
                         }
-                        
-                        
-                """,
+"""
+
+
+def intent_prompt():
+    """The intent prompt with today's date in India, so "today" resolves correctly."""
+    today = now_ist()
+    return (
+        INTENT_PROMPT.replace("{{NOW}}", today.strftime("%A %Y-%m-%d %H:%M"))
+        .replace("{{TODAY}}", today.date().isoformat())
+        .replace("{{TOMORROW}}", (today.date() + datetime.timedelta(days=1)).isoformat())
+    )
+
+
+def call_llm(query: str):
+    """Send natural language query to LLM and get structured intent."""
+    try:
+        response = requests.post(
+            url="https://openrouter.ai/api/v1/chat/completions",
+            headers={
+                "Authorization": f"Bearer {OPENROUTER_API_KEY}",
+                "Content-Type": "application/json",
+            },
+            data=json.dumps(
+                {
+                    "model": LLM_MODEL,
+                    "messages": [
+                        {
+                            "role": "system",
+                            "content": intent_prompt(),
                         },
                         {"role": "user", "content": query},
                     ],
@@ -382,8 +408,10 @@ def generate_chatbot_response(o: OrchastratorResponse, q: str):
                         "I couldn't find any shows for your selected movie. Try choosing another
                         movie."
 
-                        If the user specifically requested a time/date and nothing is available:
-                        "I couldn't find any shows matching that time. Try another time or date."
+                        If "requested_date" is present and there are no shows, say there are none
+                        on that day. If "next_date_with_shows" is present, also say which date has
+                        the next shows (this date may be mentioned):
+                        "There are no shows that day. The next ones are on 21 February."
 
                         IMPORTANT:
                         Do not mention specific timings from the data.
@@ -435,6 +463,11 @@ def generate_chatbot_response(o: OrchastratorResponse, q: str):
 
                         Missing movie:
                         "Which movie would you like to watch?"
+
+                        If "not_found" is present, that movie isn't available. Say so by name, and
+                        if "similar_movies" is not empty, offer those titles (these names may be
+                        mentioned):
+                        "I couldn't find The Matrix. Did you mean Inception?"
 
                         Missing time:
                         "What time would you prefer?"
@@ -490,8 +523,17 @@ def generate_chatbot_response(o: OrchastratorResponse, q: str):
 
                         8. get_booking:
 
-                        If booking details are available:
+                        Go by the booking's "status":
+
+                        "confirmed":
                         "Here are your booking details. Enjoy your movie!"
+
+                        "pending" (not paid yet, so never say "enjoy your movie"):
+                        "Here's your booking. Please complete the payment to confirm it."
+
+                        "cancelled":
+                        "This booking was cancelled and its seats were released. Would you like
+                        to book again?"
 
                         If no booking is found:
                         "I couldn't find any bookings for you. Would you like to book a movie?"
@@ -579,8 +621,11 @@ def generate_chatbot_response(o: OrchastratorResponse, q: str):
                         book_movie + failure:
                         "I couldn't complete your booking. Please try again."
 
-                        get_booking + booking found:
+                        get_booking + status confirmed:
                         "Here are your booking details. Enjoy your movie!"
+
+                        get_booking + status pending:
+                        "Here's your booking. Please complete the payment to confirm it."
 
                         get_booking + no booking:
                         "I couldn't find any bookings for you. Would you like to book a movie?"
@@ -734,14 +779,13 @@ def movie_to_text(movie):
 
 
 async def generate_embeddings():
-    res = mov.search_movies(limitResults=False)
+    movies = mov.list_all_movies()
 
-    total = len(res["data"]["movies"])
+    total = len(movies)
 
     print(f"Found {total} movies")
 
     processed = 0
-    movies = res["data"]["movies"]
     for movie in movies:
 
         movie_id = movie["id"]
@@ -753,7 +797,7 @@ async def generate_embeddings():
 
         print(f"Text: {text}")
 
-        embedding = embedding_client.generate_embedding(text)
+        embedding = embedding_client.embed_passage(text)
 
         print(f"Embedding dimensions: {len(embedding)}")
 
