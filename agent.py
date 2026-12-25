@@ -1,7 +1,9 @@
 import datetime
+import re
 
 import requests
 import json
+from tools.seats import normalize_seat_numbers
 from tools.show_dates import now_ist
 from api_client import movie_client, embedding_client
 from orchastrator import orchastrator
@@ -706,22 +708,51 @@ class ProcessQueryResponse:
         self.chat_response = chat_response
 
 
+# Texts the app's buttons send. Their meaning is fixed, so they never go to the LLM,
+# which now and then misreads one and shows the seat map again instead of booking.
+BUTTON_INTENTS = {
+    "book movie": "book_movie",
+    "show seats": "query_seats",
+    "show movie timetable": "movie_show_timetable",
+}
+SEAT = r"[a-z]\s?\d{1,2}"
+SEAT_COUNT_TEXT = re.compile(r"(\d{1,2}) seats?")
+BOOK_SEATS_TEXT = re.compile(rf"book seats? ({SEAT}(?:(?:\s*,\s*|\s+and\s+){SEAT})*)")
+
+
+def button_intent(query):
+    """The intent of a text with one fixed meaning, or None if the LLM should read it."""
+    text = " ".join((query or "").lower().split())
+    intent = {"intent": None, "movie": None, "time": None, "noOfSeats": None, "seatNumbers": None}
+    if text in BUTTON_INTENTS:
+        return {**intent, "intent": BUTTON_INTENTS[text]}
+    count = SEAT_COUNT_TEXT.fullmatch(text)
+    if count and int(count[1]) > 0:
+        return {**intent, "intent": "book_movie", "noOfSeats": int(count[1])}
+    seats = BOOK_SEATS_TEXT.fullmatch(text)
+    if seats:
+        return {**intent, "intent": "book_movie", "seatNumbers": normalize_seat_numbers(seats[1])}
+    return None
+
+
 async def process_query(
     query: str, user_token: str = None, userInput: dict = None, device_id: str = None
 ) -> ProcessQueryResponse:
     try:
-        intent_json = call_llm(query)
-        print(f"Raw LLM response: {intent_json}")
+        intent = button_intent(query)
+        if intent is None:
+            intent_json = call_llm(query)
+            print(f"Raw LLM response: {intent_json}")
 
-        # cleanup JSON
-        if intent_json.startswith("```"):
-            intent_json = (
-                intent_json.strip("`")
-                .replace("json\n", "")
-                .replace("json", "", 1)
-                .strip()
-            )
-        intent = json.loads(intent_json)
+            # cleanup JSON
+            if intent_json.startswith("```"):
+                intent_json = (
+                    intent_json.strip("`")
+                    .replace("json\n", "")
+                    .replace("json", "", 1)
+                    .strip()
+                )
+            intent = json.loads(intent_json)
 
         # call backend APIs
         o = orchastrator(user_token, intent, userInput, device_id)
