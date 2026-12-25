@@ -10,6 +10,20 @@ EMBEDDING_MODEL = os.getenv("EMBEDDING_MODEL")
 MAX_ATTEMPTS = 4
 RETRY_BACKOFF_SECONDS = 0.5
 
+# The embedding model ranks movies correctly only when it is told which side of the
+# search a text is on. The backend sends the same query prefix (internal/embedding).
+QUERY_PREFIX = "query: "
+PASSAGE_PREFIX = "passage: "
+
+
+def embed_query(text, **kwargs):
+    """Embed what the user searched for."""
+    return generate_embedding(QUERY_PREFIX + text, **kwargs)
+
+
+def embed_passage(text, **kwargs):
+    """Embed the text stored for a movie."""
+    return generate_embedding(PASSAGE_PREFIX + text, **kwargs)
 
 
 def generate_embedding(text, timeout=60, max_attempts=MAX_ATTEMPTS):

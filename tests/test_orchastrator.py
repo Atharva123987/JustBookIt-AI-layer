@@ -15,7 +15,7 @@ def mov(monkeypatch):
     m.clear_state.side_effect = lambda tok, dev: store.pop(dev, None)
     m.store = store
     monkeypatch.setattr(orch, "mov", m)
-    monkeypatch.setattr(orch.embedding_client, "generate_embedding", lambda t, **kw: [0.1, 0.2])
+    monkeypatch.setattr(orch.embedding_client, "embed_query", lambda t, **kw: [0.1, 0.2])
     return m
 
 

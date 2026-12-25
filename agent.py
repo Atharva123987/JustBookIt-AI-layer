@@ -797,7 +797,7 @@ async def generate_embeddings():
 
         print(f"Text: {text}")
 
-        embedding = embedding_client.generate_embedding(text)
+        embedding = embedding_client.embed_passage(text)
 
         print(f"Embedding dimensions: {len(embedding)}")
 

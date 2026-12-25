@@ -52,7 +52,7 @@ def search_movies_with_vectors(search_text, last_id=None):
     if not search_text:
         return text_only()
     try:
-        embedding = embedding_client.generate_embedding(
+        embedding = embedding_client.embed_query(
             search_text, timeout=SEARCH_EMBEDDING_TIMEOUT_SECONDS, max_attempts=2
         )
     except Exception as e:
